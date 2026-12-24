@@ -629,7 +629,9 @@
         name: 'ธีมสายรุ้ง ปลดล็อกพิเศษ 🌈',
         shortName: 'รุ้ง',
         swatch: 'bg-gradient-to-r from-red-500 via-yellow-400 to-purple-500',
-        bgClass: 'bg-gradient-to-br from-red-500 via-amber-400 via-emerald-400 via-sky-500 to-purple-600 text-white',
+        // Tailwind v3 ใช้ via-* ได้แค่ตัวเดียวต่อ element → ใช้ inline gradient แทนเพื่อให้ได้ครบ 5 สี
+        bgClass: 'text-white',
+        bgStyle: { backgroundImage: 'linear-gradient(to bottom right, #ef4444, #fbbf24, #34d399, #0ea5e9, #9333ea)' },
         headerClass: 'bg-purple-950/80 border-white/30 shadow-lg shadow-purple-900/40 text-white',
         primaryButton: 'bg-gradient-to-r from-pink-500 to-amber-400 hover:opacity-90 focus:ring-pink-400',
         activeTabClass: 'bg-white/20 text-white border-l-4 border-yellow-300 shadow-sm',
@@ -835,7 +837,7 @@
     const FOCUS_MINUTES = 25;
 
     // เลขรุ่นของหน้าเว็บ — เปลี่ยนทุกครั้งที่ deploy เพื่อให้เครื่องที่เปิดค้างไว้รู้ตัวว่ามีเวอร์ชันใหม่แล้วรีเฟรชให้เอง
-    const APP_VERSION = '2026-12-23.1';
+    const APP_VERSION = '2026-12-24.3';
     // ปลดล็อกธีมทั้งหมดเฉพาะตอนรันบน localhost (เครื่องผู้พัฒนา) — บนเว็บจริงยังล็อกตามเลเวลปกติ ไม่ต้องแก้โค้ดก่อน push
     const IS_LOCALHOST = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 
@@ -1090,11 +1092,12 @@
          rooms/{room}/events/{id}     ทัก/โฟกัส (ของชั่วคราว มีอายุ EVENT_TTL_MS)
        ============================================================ */
 
-    function useRoom({ room, me, ready, onEvent }) {
+    function useRoom({ room, me, ready, onEvent, pinDate }) {
       const [status, setStatus] = useState('connecting'); // connecting | online | offline
       const [allMembers, setAllMembers] = useState({});
       const [tasks, setTasks] = useState([]);
       const [messages, setMessages] = useState([]);
+      const [pinMessages, setPinMessages] = useState([]); // ข้อความที่ปักหมุดวันที่เลือก (นอกเหนือจาก 100 ล่าสุด)
       const [roomTheme, setRoomTheme] = useState(null);
       const [roomCategories, setRoomCategories] = useState(null); // null = ยังไม่มีใน Firestore, ให้ใช้ DEFAULT_CATEGORIES
       // EXP ของบ้าน — เก็บเป็นยอดสะสมถาวรของห้อง ไม่ผูกกับผลรวมแต้มของสมาชิกที่ออนไลน์อยู่ตอนนี้
@@ -1113,6 +1116,14 @@
 
       /* ---------- ฟังทุก collection ---------- */
       useEffect(() => {
+        // เปลี่ยน/ออกจากห้อง: ล้างข้อมูลของห้องเก่าก่อน ไม่งั้นจะเห็นงาน/แชท/ธีมของห้องเก่าค้างอยู่ชั่วขณะ
+        setStatus('connecting');
+        setAllMembers({});
+        setTasks([]);
+        setMessages([]);
+        setRoomTheme(null);
+        setRoomCategories(null);
+        setHouseTotal(0);
         if (!roomRef) return;
         const fail = (label) => (err) => {
           console.error('Firestore listener failed (' + label + '):', err);
@@ -1127,8 +1138,9 @@
           setStatus('online');
         }, fail('members')));
 
-        unsubs.push(roomRef.collection('tasks').orderBy('ts').limit(500).onSnapshot((snap) => {
-          setTasks(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+        unsubs.push(roomRef.collection('tasks').orderBy('ts', 'desc').limit(500).onSnapshot((snap) => {
+          // ดึง 500 งาน "ล่าสุด" (desc) แล้วกลับลำดับให้เรียงเก่า→ใหม่เหมือนเดิม — ไม่งั้นห้องที่งานเกิน 500 จะเห็นแต่งานเก่าสุด
+          setTasks(snap.docs.map((d) => ({ id: d.id, ...d.data() })).reverse());
         }, fail('tasks')));
 
         unsubs.push(roomRef.collection('messages').orderBy('ts', 'desc').limit(100).onSnapshot((snap) => {
@@ -1147,7 +1159,7 @@
 
         unsubs.push(roomRef.collection('meta').doc('house').onSnapshot((d) => {
           const data = d.data();
-          setHouseTotal(data && typeof data.total === 'number' ? data.total : 0);
+          setHouseTotal(data && typeof data.total === 'number' ? Math.max(0, data.total) : 0); // กันยอดติดลบ (เปิด-ปิดงานซ้ำ) ทำให้เลเวล/EXP เพี้ยน
         }, fail('meta')));
 
         // รับเฉพาะ event ที่เกิดหลังเราเข้าห้อง ไม่งั้นจะได้ยินเสียงทักย้อนหลังทั้งกอง
@@ -1174,7 +1186,7 @@
         const write = () => {
           const m = meRef.current;
           doc.set({
-            name: m.name,
+            name: m.name || 'ไม่มีชื่อ', // กติกา Firestore ต้องการ name.size()>0
             pet: m.pet,
             mood: m.mood || null,
             points: m.points || 0,
@@ -1194,6 +1206,15 @@
         };
       }, [roomRef, me.id, me.name, me.pet, me.mood, me.points, me.focusUntil, me.sleeping]);
 
+      /* ---------- ข้อความที่ปักหมุดวันที่เลือก — ดึงแยก เพราะ listener แชทเห็นแค่ 100 ข้อความล่าสุด ---------- */
+      useEffect(() => {
+        setPinMessages([]);
+        if (!roomRef || !pinDate) return;
+        return roomRef.collection('messages').where('pinDate', '==', pinDate).onSnapshot((snap) => {
+          setPinMessages(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+        }, (err) => console.error('Firestore listener failed (pins):', err));
+      }, [roomRef, pinDate]);
+
       /* ---------- เก็บกวาด event เก่า (best-effort) ---------- */
       useEffect(() => {
         if (!roomRef) return;
@@ -1210,18 +1231,30 @@
       /* ---------- เก็บกวาดรูปเก่าในแชทอัตโนมัติ (best-effort, เก็บตัวหนังสือไว้เสมอ) ---------- */
       useEffect(() => {
         if (!roomRef) return;
-        const sweepImages = () => {
-          roomRef.collection('messages').where('ts', '<', Date.now() - IMAGE_TTL_MS).limit(20).get()
-            .then((snap) => snap.forEach((d) => {
-              const data = d.data();
-              if (!data.image) return;
-              if (data.text) {
-                d.ref.update({ image: firebase.firestore.FieldValue.delete(), imageRemoved: true }).catch(() => {});
-              } else {
-                d.ref.delete().catch(() => {});
-              }
-            }))
-            .catch(() => {});
+        // เดิม limit(20) ได้ 20 ข้อความเก่าสุดชุดเดิมซ้ำทุกรอบ ทำให้รูปที่หมดอายุทีหลังไม่เคยถูกลบ
+        // → เลื่อนอ่านทีละหน้า (orderBy ts + startAfter) จนหน้าไม่เต็ม หรือครบเพดานหน้าต่อรอบ
+        const SWEEP_PAGE = 50, SWEEP_MAX_PAGES = 10;
+        const sweepImages = async () => {
+          try {
+            const cutoff = Date.now() - IMAGE_TTL_MS;
+            let last = null;
+            for (let i = 0; i < SWEEP_MAX_PAGES; i++) {
+              let q = roomRef.collection('messages').where('ts', '<', cutoff).orderBy('ts');
+              if (last) q = q.startAfter(last);
+              const snap = await q.limit(SWEEP_PAGE).get();
+              snap.forEach((d) => {
+                const data = d.data();
+                if (!data.image) return;
+                if (data.text) {
+                  d.ref.update({ image: firebase.firestore.FieldValue.delete(), imageRemoved: true }).catch(() => {});
+                } else {
+                  d.ref.delete().catch(() => {});
+                }
+              });
+              if (snap.size < SWEEP_PAGE) break;
+              last = snap.docs[snap.docs.length - 1];
+            }
+          } catch (e) { /* best-effort */ }
         };
         const t = setInterval(sweepImages, IMAGE_SWEEP_INTERVAL_MS);
         sweepImages();
@@ -1252,7 +1285,7 @@
         removeMe: (id) => roomRef && roomRef.collection('members').doc(id).delete()
       }), [roomRef]);
 
-      return { status, allMembers, tasks, messages, roomTheme, roomCategories, houseTotal, emit, api };
+      return { status, allMembers, tasks, messages, pinMessages, roomTheme, roomCategories, houseTotal, emit, api };
     }
 
     /* ============================================================
@@ -1355,12 +1388,14 @@
       const [pet, setPet] = useState(initial.pet || 'dog');
       const [room, setRoom] = useState(initial.room || '');
 
+      // รหัสห้องที่ "ล้างแล้ว" — ใช้ทั้งตอนเช็คปุ่มและตอนเข้าห้องจริง (พิมพ์แต่สัญลักษณ์ล้วนจะได้ค่าว่าง)
+      const cleanedRoom = room.trim().toLowerCase().replace(/[^a-z0-9ก-๙-]/g, '');
       const submit = (e) => {
         e.preventDefault();
         const trimmedName = name.trim();
-        const trimmedRoom = room.trim().toLowerCase().replace(/[^a-z0-9ก-๙-]/g, '');
+        const trimmedRoom = cleanedRoom;
         if (!trimmedName || !trimmedRoom) return;
-        playSynthesizedSound(PETS_CONFIG[pet].sound); // ปลดล็อก AudioContext ด้วย user gesture
+        playSynthesizedSound((PETS_CONFIG[pet] || PETS_CONFIG.dog).sound); // ปลดล็อก AudioContext ด้วย user gesture
         onJoin({ name: trimmedName, pet, room: trimmedRoom });
       };
 
@@ -1414,11 +1449,16 @@
                   className="w-full rounded-xl bg-white/90 text-slate-900 px-4 py-2.5 outline-none focus:ring-2 focus:ring-fuchsia-400 placeholder:text-slate-400"
                 />
                 <p className="text-[11px] text-white/50 mt-1.5">ใครพิมพ์รหัสห้องเดียวกันจะเจอกัน แม้อยู่คนละเครื่อง</p>
+                {room.trim() && (
+                  <p className="text-[11px] text-white/80 mt-1">
+                    {cleanedRoom ? <>จะเข้าห้อง: <b>{cleanedRoom}</b></> : '⚠️ ใช้ได้เฉพาะ a-z 0-9 ภาษาไทย และ -'}
+                  </p>
+                )}
               </div>
 
               <button
                 type="submit"
-                disabled={!name.trim() || !room.trim()}
+                disabled={!name.trim() || !cleanedRoom}
                 className="w-full rounded-xl bg-fuchsia-600 hover:bg-fuchsia-700 disabled:opacity-40 disabled:cursor-not-allowed py-3 font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-fuchsia-400"
               >
                 เข้าบ้าน Pawmate 🐾
@@ -2967,8 +3007,15 @@
       const [petPickerOpen, setPetPickerOpen] = useState(false);
       const [cravingOpen, setCravingOpen] = useState(false);
       const [cravingText, setCravingText] = useState('');
+      // ร่างชื่อในช่อง — ส่งขึ้นไปเฉพาะค่าที่ไม่ว่าง ชื่อว่างจะทำให้เขียน presence ไม่ผ่านกติกา Firestore
+      const [nameDraft, setNameDraft] = useState(me.name);
+      useEffect(() => { setNameDraft(me.name); }, [me.name]);
+      const commitName = () => {
+        const v = nameDraft.trim();
+        if (v) { if (v !== me.name) onName(v); } else setNameDraft(me.name); // ว่าง → คืนชื่อเดิม
+      };
       return (
-        <header className={'sticky top-0 z-30 border-b backdrop-blur-md shadow-lg ' + theme.headerClass}>
+        <header className={'sm:sticky top-0 z-30 border-b backdrop-blur-md shadow-lg ' + theme.headerClass}>
           <div className="max-w-[1800px] mx-auto px-4 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-2">
 
             {/* ซ้าย: โลโก้ + ชื่อ */}
@@ -3014,8 +3061,10 @@
                 <div className="flex items-center gap-1.5 mt-1">
                   <span className="text-[10px] rounded-full bg-white/20 px-2 py-0.5 shrink-0">คุณ: {me.name}</span>
                   <input
-                    value={me.name}
-                    onChange={(e) => onName(e.target.value)}
+                    value={nameDraft}
+                    onChange={(e) => setNameDraft(e.target.value)} /* ส่งขึ้นเมื่อ blur/Enter เท่านั้น ไม่งั้น trim ตอนพิมพ์จะพิมพ์เว้นวรรคกลางชื่อไม่ได้ */
+                    onBlur={commitName}
+                    onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
                     maxLength={20}
                     title="แก้ชื่อได้เลย"
                     className="w-24 rounded-md bg-white/90 text-slate-900 text-[11px] px-2 py-0.5 outline-none focus:ring-2 focus:ring-white/60"
@@ -3046,7 +3095,7 @@
             </div>
 
             {/* ขวา: สแปมทัก + mood + ธีม + ออก */}
-            <div className="flex items-start gap-2 ml-auto">
+            <div className="flex flex-wrap items-start gap-2 ml-auto min-w-0 max-w-full">
               <div className="relative">
                 <button
                   type="button"
@@ -3121,7 +3170,7 @@
                       key={t.id}
                       onClick={() => (locked ? onLockedTheme(t) : onTheme(t.id))}
                       title={locked ? t.name + ' — ปลดล็อกที่ Lv.' + t.unlockLevel : t.name}
-                      className={'rounded-lg px-2 py-1 text-[10px] transition-all ' + (isCurrent
+                      className={'rounded-lg px-2 py-1 text-[10px] transition-all min-w-0 truncate ' + (isCurrent
                         ? t.swatch + ' text-white font-medium'
                         : locked ? 'text-slate-300' : 'text-slate-600 hover:bg-slate-100')}
                     >
@@ -3227,7 +3276,7 @@
         e.preventDefault();
         const n = newName.trim();
         if (!n) return;
-        onAdd(n, (newEmoji.trim() || '🗂').slice(0, 4));
+        onAdd(n, Array.from(newEmoji.trim() || '🗂').slice(0, 2).join('')); // ตัดตามตัวอักษร ไม่ผ่า surrogate pair
         setNewName('');
         setNewEmoji('🗂');
       };
@@ -3303,8 +3352,7 @@
               <form onSubmit={submitAdd} className="flex items-center gap-1.5 pt-1">
                 <input
                   value={newEmoji}
-                  onChange={(e) => setNewEmoji(e.target.value)}
-                  maxLength={4}
+                  onChange={(e) => setNewEmoji(Array.from(e.target.value).slice(0, 2).join(''))}
                   className="w-11 shrink-0 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-sm text-center outline-none focus:ring-2 focus:ring-slate-300"
                 />
                 <input
@@ -3332,7 +3380,7 @@
        ซ้าย: สร้างงานใหม่
        ============================================================ */
 
-    function CreateTaskPanel({ theme, category, date, me, members, categories, onAdd }) {
+    function CreateTaskPanel({ theme, category, date, me, members, categories, onAdd, onToast }) {
       const [text, setText] = useState('');
       const [taskDate, setTaskDate] = useState(date);
       const [taskTime, setTaskTime] = useState('');
@@ -3357,6 +3405,9 @@
           return;
         }
         setTitleError(false);
+        // เวลากรอกค้างครึ่งเดียว (value ว่างแต่ badInput) → บันทึกแบบไม่มีเวลา แต่ต้องบอกให้รู้ ไม่ใช่ทิ้งเงียบ ๆ
+        const timeEl = e.currentTarget.querySelector('input[type="time"]');
+        if (timeEl && timeEl.validity.badInput && onToast) onToast('เวลาไม่ครบ — บันทึกแบบไม่มีเวลา');
         const owner = roster.find((m) => m.id === ownerId) || me;
         onAdd({
           text: t, category, date: taskDate || date, points, ownerId: owner.id, ownerName: owner.name,
@@ -3385,6 +3436,11 @@
                 className={'w-full rounded-xl border bg-slate-50 px-3 py-2 text-sm outline-none focus:ring-2 placeholder:text-slate-400 ' + (titleError ? 'border-rose-400 ring-2 ring-rose-200 focus:ring-rose-300' : 'border-slate-200 focus:ring-slate-300')}
               />
               {titleError && <p className="text-[11px] text-rose-500 mt-1">⚠️ ใส่ชื่องานก่อนนะ แล้วค่อยกดเพิ่มงาน</p>}
+              {!titleError && text.length >= 64 && (
+                <p className={'text-[11px] mt-1 text-right ' + (text.length >= 80 ? 'text-rose-500 font-semibold' : 'text-slate-400')}>
+                  {text.length >= 80 ? '⚠️ ชื่องานยาวสุด 80 ตัวอักษรแล้ว ใส่ส่วนที่เหลือในรายละเอียดได้' : text.length + '/80'}
+                </p>
+              )}
             </div>
 
             <div className="flex gap-2">
@@ -3418,6 +3474,11 @@
                 placeholder="อธิบายงานนี้ให้ละเอียดขึ้น เช่น สเปค ลิงก์อ้างอิง ขั้นตอนที่ต้องทำ..."
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-slate-300 placeholder:text-slate-400 resize-none"
               />
+              {description.length >= 1800 && (
+                <p className={'text-[11px] mt-1 text-right ' + (description.length >= 2000 ? 'text-rose-500 font-semibold' : 'text-slate-400')}>
+                  {description.length >= 2000 ? '⚠️ เต็ม 2000 ตัวอักษรแล้ว ส่วนที่เกินจะถูกตัด' : description.length + '/2000'}
+                </p>
+              )}
             </div>
 
             <div>
@@ -3622,6 +3683,7 @@
       const [editDate, setEditDate] = useState('');
       const [editTime, setEditTime] = useState('');
       const [editDescription, setEditDescription] = useState('');
+      const [editError, setEditError] = useState(false);
 
       // งานที่มีเวลาให้เรียงตามเวลาก่อนหลัง ส่วนที่ไม่ระบุเวลาให้ต่อท้ายไว้
       const list = tasks
@@ -3631,8 +3693,10 @@
 
       const startEdit = (t) => {
         setEditingId(t.id);
+        setEditError(false);
         setEditText(t.text);
-        setEditCategory(t.category);
+        // หมวดของงานอาจถูกลบไปแล้ว — <select> จะโชว์หมวดแรกแต่ state ยังเป็น id เก่า ต้อง fallback ให้ตรงกัน
+        setEditCategory(categories.some((c) => c.id === t.category) ? t.category : categories[0].id);
         setEditDate(t.date);
         setEditTime(t.time || '');
         setEditDescription(t.description || '');
@@ -3641,12 +3705,19 @@
       const submitEdit = (e) => {
         e.preventDefault();
         const text = editText.trim();
-        if (!text || !editDate) return;
+        // ชื่องานว่าง: ไม่ return เงียบ ๆ — ขึ้นกรอบแดง + ข้อความบอกเหตุผลเหมือนฟอร์มสร้างงาน
+        if (!text) { setEditError(true); return; }
+        setEditError(false);
+        const orig0 = list.find((x) => x.id === editingId);
+        // วันที่ว่าง/กรอกค้างครึ่งเดียว (badInput) ให้ใช้วันเดิมของงาน แทนที่จะบล็อกการบันทึกเงียบ ๆ
+        const dateEl = e.currentTarget.querySelector('input[type="date"]');
+        const dateBad = !editDate || (dateEl && dateEl.validity.badInput);
+        const finalDate = dateBad ? ((orig0 && orig0.date) || date) : editDate;
         // ช่องเวลาที่กรอกค้างครึ่งเดียว (value ว่าง แต่ badInput) ให้คงเวลาเดิมของงานไว้ ไม่ใช่ลบทิ้งแล้วบันทึกเงียบ ๆ
         const timeEl = e.currentTarget.querySelector('input[type="time"]');
         const orig = list.find((x) => x.id === editingId);
         const time = timeEl && timeEl.validity.badInput ? ((orig && orig.time) || null) : (editTime || null);
-        onEdit(editingId, { text, category: editCategory, date: editDate, time, description: editDescription.trim() || null });
+        onEdit(editingId, { text, category: editCategory, date: finalDate, time, description: editDescription.trim() || null });
         setEditingId(null);
       };
 
@@ -3680,11 +3751,12 @@
                     >
                       <input
                         value={editText}
-                        onChange={(e) => setEditText(e.target.value)}
+                        onChange={(e) => { setEditText(e.target.value); if (editError) setEditError(false); }}
                         maxLength={80}
                         autoFocus
-                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm outline-none focus:ring-2 focus:ring-slate-300"
+                        className={'w-full rounded-lg border bg-white px-2.5 py-1.5 text-sm outline-none focus:ring-2 ' + (editError ? 'border-rose-400 ring-2 ring-rose-200 focus:ring-rose-300' : 'border-slate-300 focus:ring-slate-300')}
                       />
+                      {editError && <p className="text-[11px] text-rose-500">⚠️ ใส่ชื่องานก่อนนะ แล้วค่อยกดบันทึก</p>}
                       <select
                         value={editCategory}
                         onChange={(e) => setEditCategory(e.target.value)}
@@ -4131,10 +4203,13 @@
       const [query, setQuery] = useState('');
       const [importantOnly, setImportantOnly] = useState(false);
       const endRef = useRef(null);
+      const listRef = useRef(null);
       const fileRef = useRef(null);
 
+      // เลื่อนเฉพาะกล่องแชท — scrollIntoView จะลากทั้งหน้าเว็บเลื่อนตามด้วย
       useEffect(() => {
-        if (endRef.current) endRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        const el = listRef.current;
+        if (el) el.scrollTop = el.scrollHeight;
       }, [messages.length]);
 
       const q = query.trim().toLowerCase();
@@ -4189,7 +4264,7 @@
             </button>
           </div>
 
-          <div className="space-y-3 max-h-[26rem] overflow-y-auto pr-1">
+          <div ref={listRef} className="space-y-3 max-h-[26rem] overflow-y-auto pr-1">
             {messages.length === 0 && (
               <EmptyState emoji="💬" title="ยังไม่มีใครพูดอะไร" hint="เริ่มทักก่อนเลย!" />
             )}
@@ -4315,6 +4390,11 @@
               ส่ง
             </button>
           </form>
+          {text.length >= 160 && (
+            <p className={'text-[10px] mt-1 text-right ' + (text.length >= 200 ? 'text-rose-500 font-semibold' : 'text-slate-400')}>
+              {text.length >= 200 ? '⚠️ เต็มแล้ว 200 ตัวอักษร ส่วนที่เกินจะถูกตัด — แบ่งส่งเป็นหลายข้อความได้' : text.length + '/200'}
+            </p>
+          )}
           <p className="text-[10px] text-slate-400 mt-1.5">
             ปักหมุดที่วันที่ {pinDate} · รูปและลิงก์จะเข้าคลังอัตโนมัติ · รูปถูกย่อเหลือ {IMAGE_MAX_DIM}px
           </p>
@@ -4347,16 +4427,16 @@
         return (
           <button
             onClick={onStop}
-            className="fixed bottom-5 right-5 z-40 rounded-full px-6 py-3.5 font-bold text-white shadow-2xl transition-all hover:scale-105 active:scale-95 flex items-center gap-2 bg-gradient-to-r from-rose-500 to-red-600"
+            className="fixed bottom-3 right-3 sm:bottom-5 sm:right-5 z-40 rounded-full px-3 py-2.5 sm:px-6 sm:py-3.5 text-sm sm:text-base font-bold text-white shadow-2xl transition-all hover:scale-105 active:scale-95 flex items-center gap-2 bg-gradient-to-r from-rose-500 to-red-600"
           >
             <span className="animate-pulse">🕐</span>
-            <span>โฟกัสอยู่ {mm}:{ss} — กดเพื่อหยุด</span>
+            <span><span className="hidden sm:inline">โฟกัสอยู่ </span>{mm}:{ss}<span className="hidden sm:inline"> — กดเพื่อหยุด</span></span>
           </button>
         );
       }
 
       return (
-        <div className="fixed bottom-5 right-5 z-40">
+        <div className="fixed bottom-3 right-3 sm:bottom-5 sm:right-5 z-40">
           {pickerOpen && (
             <div className="absolute bottom-full right-0 mb-2 w-44 rounded-xl bg-white shadow-2xl border border-slate-200 p-2">
               <div className="text-[11px] font-bold text-slate-500 mb-1.5 px-1">เลือกเวลาโฟกัส</div>
@@ -4376,10 +4456,11 @@
           )}
           <button
             onClick={() => setPickerOpen((v) => !v)}
-            className={'rounded-full px-6 py-3.5 font-bold text-white shadow-2xl transition-all hover:scale-105 active:scale-95 flex items-center gap-2 ' + theme.primaryButton}
+            title={'Focus Time (' + minutes + ' นาที)'}
+            className={'rounded-full w-11 h-11 justify-center sm:w-auto sm:h-auto sm:px-6 sm:py-3.5 font-bold text-white shadow-2xl transition-all hover:scale-105 active:scale-95 flex items-center gap-2 ' + theme.primaryButton}
           >
             <span>🕐</span>
-            <span>Focus Time ({minutes} นาที) ▾</span>
+            <span className="hidden sm:inline">Focus Time ({minutes} นาที) ▾</span>
           </button>
         </div>
       );
@@ -4503,12 +4584,22 @@
         [me, fullness, sleeping]
       );
 
-      const { status, allMembers, tasks, messages, roomTheme, roomCategories, houseTotal, emit, api } = useRoom({
+      const { status, allMembers, tasks, messages, pinMessages, roomTheme, roomCategories, houseTotal, emit, api } = useRoom({
         room: session ? session.room : null,
         me: meWithPet,
         ready: !!authUid,
-        onEvent: handleEvent
+        onEvent: handleEvent,
+        pinDate: selectedDate
       });
+
+      // รวมแชท 100 ล่าสุด + ข้อความที่ปักหมุดวันนี้ (ตัดซ้ำด้วย id)
+      const vaultMessages = useMemo(() => {
+        const seen = new Set(messages.map((m) => m.id));
+        return [...messages, ...pinMessages.filter((m) => !seen.has(m.id))];
+      }, [messages, pinMessages]);
+
+      // เปลี่ยน/ออกจากห้อง: คืนธีมเริ่มต้น ไม่ให้ธีมของห้องเก่าค้างอยู่
+      useEffect(() => { setThemeId('purple'); }, [session ? session.room : null]);
 
       // ธีมของห้องมาจาก Firestore — ใครเปลี่ยนก็เปลี่ยนพร้อมกันทุกเครื่อง
       // ต้องเช็ค unlockLevel ตอนโหลดด้วย ไม่งั้นถ้าห้องเคยถูกตั้งธีมพิเศษไว้ตอนที่ยังไม่ล็อก (หรือแก้ข้อมูลตรงๆ)
@@ -4528,6 +4619,9 @@
         () => [URGENT_CATEGORY, ...editableCategories],
         [editableCategories]
       );
+
+      // หมวดที่เลือกไว้อาจถูกลบ (โดยเพื่อนในห้อง) — ถอยกลับไป "งานด่วน" ไม่ให้ฟอร์มสร้างงานชี้หมวดที่ไม่มีอยู่
+      const effectiveCategory = categories.some((c) => c.id === category) ? category : categories[0].id;
 
       /* ---------- สมาชิกคนอื่นที่ยังไม่หายไป ----------
          Firestore ไม่มี onDisconnect เหมือน RTDB ถ้าใครปิดแท็บดื้อ ๆ doc จะค้าง
@@ -4549,6 +4643,23 @@
       useEffect(() => {
         const t = setInterval(() => setFullness((f) => clamp(f - 1, 0, 100)), 15000);
         return () => clearInterval(t);
+      }, []);
+
+      /* ---------- ข้ามเที่ยงคืน: ถ้าเปิดหน้าค้างไว้ข้ามวัน และผู้ใช้ยังดูวัน "วันนี้" เดิมอยู่ ให้เลื่อนไปวันใหม่ ---------- */
+      const todayRef = useRef(toISO(new Date()));
+      useEffect(() => {
+        const check = () => {
+          const now = toISO(new Date());
+          const prev = todayRef.current;
+          if (now === prev) return;
+          todayRef.current = now;
+          setSelectedDate((d) => (d === prev ? now : d));
+          setWeekAnchor((a) => (a === prev ? now : a));
+        };
+        const t = setInterval(check, 60000);
+        const onVis = () => { if (!document.hidden) check(); };
+        document.addEventListener('visibilitychange', onVis);
+        return () => { clearInterval(t); document.removeEventListener('visibilitychange', onVis); };
       }, []);
 
       /* ---------- นาฬิกาเดินทุก 5 วิ ให้สถานะหลับ/ตื่นอัปเดตเอง ---------- */
@@ -4639,8 +4750,12 @@
             }
             if (now >= due && !notifiedRef.current.has(dueKey)) {
               notifiedRef.current.add(dueKey);
-              playSynthesizedSound('alert');
-              toast('⏰ ถึงเวลาทำ "' + t.text + '" แล้ว!');
+              notifiedRef.current.add(soonKey);
+              // งานที่เลยเวลามานานแล้ว (เช่นเพิ่งเปิดแอป/โหลดงานเสร็จ) แค่จดว่าผ่านไปแล้ว ไม่ต้องส่งเสียงเตือนรัว
+              if (now - due < 60000) {
+                playSynthesizedSound('alert');
+                toast('⏰ ถึงเวลาทำ "' + t.text + '" แล้ว!');
+              }
             }
           });
         };
@@ -4677,8 +4792,19 @@
         writeStore('pawmate.session', s);
         setMe((prev) => ({ ...prev, name: data.name, pet: data.pet }));
         setSession(s);
-        setTimeout(() => emit('hello', null), 800);   // รอให้ listener ติดก่อนค่อยทัก
       };
+
+      // ทักเพื่อนตอนเข้าห้อง — ต้องทำใน effect เพราะตอน join() ฟังก์ชัน emit ที่จับไว้ยังเป็นของ "ก่อนมีห้อง" (roomRef = null) จึงไม่เคยส่งออก
+      // ใช้ ref จำห้องที่ทักไปแล้ว ให้ส่งครั้งเดียวต่อการเข้าห้อง ไม่ใช่ทุกครั้งที่ re-render
+      const helloRoomRef = useRef(null);
+      const sessionRoom = session ? session.room : null;
+      useEffect(() => {
+        if (!sessionRoom) { helloRoomRef.current = null; return; }
+        if (!authUid || helloRoomRef.current === sessionRoom) return;
+        helloRoomRef.current = sessionRoom;
+        const t = setTimeout(() => emit('hello', null), 800);   // รอให้ listener ติดก่อนค่อยทัก
+        return () => clearTimeout(t);
+      }, [sessionRoom, authUid, emit]);
 
       const leave = () => {
         emit('bye', null);
@@ -4698,7 +4824,7 @@
       // กดซ้ำอารมณ์เดิมก็ยังส่งกระจายใหม่ได้เรื่อยๆ (สแปมได้)
       const setMood = (mood) => {
         setMe((prev) => ({ ...prev, mood }));
-        playSynthesizedSound(PETS_CONFIG[me.pet].sound);
+        playSynthesizedSound((PETS_CONFIG[me.pet] || PETS_CONFIG.dog).sound);
         emit('mood', { emoji: mood.emoji, text: mood.text });
       };
 
@@ -4707,7 +4833,7 @@
         const s = { ...session, pet };
         writeStore('pawmate.session', s);
         setSession(s);
-        playSynthesizedSound(PETS_CONFIG[pet].sound);
+        playSynthesizedSound((PETS_CONFIG[pet] || PETS_CONFIG.dog).sound);
       };
 
       const addTask = ({ text, category, date, points, ownerId, ownerName, time, description }) => {
@@ -4721,7 +4847,8 @@
         guard(api.addTask(task), 'เพิ่มงาน');
         setSelectedTaskId(task.id);
         setSelectedDate(date);
-        playSynthesizedSound(PETS_CONFIG[me.pet].sound);
+        setWeekAnchor(date);
+        playSynthesizedSound((PETS_CONFIG[me.pet] || PETS_CONFIG.dog).sound);
         // ฟอร์มสร้างงานอยู่คอลัมน์ซ้าย งานใหม่โผล่คอลัมน์กลางซึ่งอาจอยู่นอกจอ — แจ้งผลและเลื่อนไปหางานที่เพิ่งเพิ่มให้เห็นชัด ๆ
         toast('เพิ่มงาน "' + text + '" แล้ว ✓');
         setTimeout(() => {
@@ -4740,28 +4867,41 @@
           setSelectedDate(date);
           setWeekAnchor(date);
           toast('ย้ายงานไปวันที่ ' + date + ' แล้ว');
+        } else {
+          toast('บันทึกการแก้ไขแล้ว ✓');
         }
       };
 
+      const togglingRef = useRef(new Set());
       const toggleTask = (task) => {
+        // กดรัวระหว่างที่ยังเขียนไม่เสร็จ → task.done ในมือยังเป็นค่าเก่า ทำให้แต้ม/EXP ถูกบวกซ้ำ ให้ข้ามไปก่อน
+        if (togglingRef.current.has(task.id)) return;
+        togglingRef.current.add(task.id);
         const done = !task.done;
-        guard(api.updateTask(task.id, {
+        const p = api.updateTask(task.id, {
           done,
           doneById: done ? me.id : null,
           doneByName: done ? me.name : null
-        }), 'ปิดงาน');
+        });
+        if (p && p.then) p.then(() => togglingRef.current.delete(task.id), () => togglingRef.current.delete(task.id));
+        else togglingRef.current.delete(task.id);
+        guard(p, 'ปิดงาน');
 
         // แต้มเป็นของคนที่กดปิดงาน — คืนแต้มถ้าคนเดิมกดเปิดใหม่
         // EXP ของบ้านเป็นยอดสะสมถาวรแยกต่างหาก ไม่ขึ้นกับว่าใครยังออนไลน์อยู่ในห้องหรือเปล่า
         if (done) {
           setMe((prev) => ({ ...prev, points: (prev.points || 0) + task.points }));
           guard(api.addHouseExp(task.points), 'เพิ่ม EXP บ้าน');
-          playSynthesizedSound(PETS_CONFIG[me.pet].sound);
+          playSynthesizedSound((PETS_CONFIG[me.pet] || PETS_CONFIG.dog).sound);
           toast('เก่งมาก! +' + task.points + ' แต้ม 🎉');
           setPetMsg('เย้! ปิดงานได้อีกชิ้น เก่งที่สุดเลย! 🎉');
           setLastPoke(Date.now());
-        } else if (task.doneById === me.id) {
-          setMe((prev) => ({ ...prev, points: Math.max(0, (prev.points || 0) - task.points) }));
+        } else {
+          // EXP บ้านถูกบวกไปตอนปิดงาน (ไม่ว่าใครปิด) ต้องหักคืนเสมอ ไม่งั้นให้คนอื่นเปิด-ปิดซ้ำปั๊ม EXP ได้
+          // ส่วนแต้มส่วนตัวหักเฉพาะคนที่เป็นคนปิดงานเอง
+          if (task.doneById === me.id) {
+            setMe((prev) => ({ ...prev, points: Math.max(0, (prev.points || 0) - task.points) }));
+          }
           guard(api.addHouseExp(-task.points), 'ลด EXP บ้าน');
         }
       };
@@ -4772,6 +4912,11 @@
       };
 
       const addCategory = (name, emoji) => {
+        // กฎ Firestore จำกัด list ไม่เกิน 20 รายการ — เกินแล้วเขียนไม่ผ่านแบบเงียบ ๆ เลยเตือนก่อน
+        if (editableCategories.length >= 20) {
+          toast('หมวดเต็มแล้ว (สูงสุด 20 หมวด)');
+          return;
+        }
         guard(api.setCategories([...editableCategories, { id: uid(), name, emoji }]), 'เพิ่มหมวดงาน');
       };
 
@@ -4780,7 +4925,7 @@
       };
 
       const deleteCategory = (id) => {
-        if (tasks.some((t) => t.category === id)) {
+        if (tasks.some((t) => t.category === id && !t.done)) {
           toast('ลบไม่ได้ ยังมีงานค้างอยู่ในหมวดนี้ — ย้ายหรือปิดงานก่อนนะ');
           return;
         }
@@ -4816,7 +4961,7 @@
       };
 
       const wakePet = () => {
-        playSynthesizedSound(PETS_CONFIG[me.pet].sound);
+        playSynthesizedSound((PETS_CONFIG[me.pet] || PETS_CONFIG.dog).sound);
         setLastPoke(Date.now());
         setPetMsg(sleeping
           ? 'หวัดดี! ตื่นแล้ววว ตัวเบาโหวงเลย ✨'
@@ -4830,7 +4975,7 @@
           return;
         }
         const food = DEFAULT_FOODS[Math.floor(Math.random() * DEFAULT_FOODS.length)];
-        playSynthesizedSound(PETS_CONFIG[me.pet].sound);
+        playSynthesizedSound((PETS_CONFIG[me.pet] || PETS_CONFIG.dog).sound);
         setFullness((f) => clamp(f + 20, 0, 100));
         setMe((prev) => ({ ...prev, points: (prev.points || 0) + 1 })); // ให้อาหารก็ได้ EXP ทีละ 1 ด้วย
         guard(api.addHouseExp(1), 'เพิ่ม EXP บ้าน');
@@ -4840,7 +4985,7 @@
       };
 
       const pinchPet = () => {
-        playSynthesizedSound(PETS_CONFIG[me.pet].sound);
+        playSynthesizedSound((PETS_CONFIG[me.pet] || PETS_CONFIG.dog).sound);
         setLastPoke(Date.now());
         setPetMsg('โอ๊ย! เจ็บนะ 😾 หยิกแรงไปแล้ววว');
         emit('poke', { action: 'หยิกแก้ม', pet: me.pet });
@@ -4857,7 +5002,7 @@
       const sendCraving = (text, emoji) => {
         const t = text.trim();
         if (!t) return;
-        playSynthesizedSound(PETS_CONFIG[me.pet].sound);
+        playSynthesizedSound((PETS_CONFIG[me.pet] || PETS_CONFIG.dog).sound);
         emit('craving', { text: t, emoji: emoji || '📣' });
         toast('ส่งไปแล้ว! ' + (emoji || '📣') + ' ' + t);
       };
@@ -4920,7 +5065,7 @@
       }
 
       return (
-        <div className={'relative min-h-screen pb-24 ' + theme.bgClass}>
+        <div className={'relative min-h-screen pb-24 ' + theme.bgClass} style={theme.bgStyle}>
           {theme.id === 'dragon' && <DragonScene />}
           {theme.id === 'galaxy' && <GalaxyScene />}
           {theme.id === 'cottoncandy' && <CottonCandyScene />}
@@ -4961,7 +5106,7 @@
               <CategoryPanel
                 theme={theme}
                 tasks={tasks}
-                selected={category}
+                selected={effectiveCategory}
                 onSelect={setCategory}
                 categories={categories}
                 onAdd={addCategory}
@@ -4970,8 +5115,9 @@
               />
               <CreateTaskPanel
                 theme={theme}
-                category={category}
+                category={effectiveCategory}
                 date={selectedDate}
+                onToast={toast}
                 me={me}
                 members={members}
                 categories={categories}
@@ -5039,7 +5185,7 @@
             {/* ---------- ขวา ---------- */}
             <div className="space-y-4 animate-fadeIn">
               <TaskDetailPanel theme={theme} task={selectedTask} categories={categories} onToggle={toggleTask} />
-              <LinkVaultPanel date={selectedDate} messages={messages} onViewImage={setViewerImage} />
+              <LinkVaultPanel date={selectedDate} messages={vaultMessages} onViewImage={setViewerImage} />
               <ChatPanel
                 theme={theme}
                 me={me}
