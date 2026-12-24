@@ -835,7 +835,7 @@
     const FOCUS_MINUTES = 25;
 
     // เลขรุ่นของหน้าเว็บ — เปลี่ยนทุกครั้งที่ deploy เพื่อให้เครื่องที่เปิดค้างไว้รู้ตัวว่ามีเวอร์ชันใหม่แล้วรีเฟรชให้เอง
-    const APP_VERSION = '2026-12-22.3';
+    const APP_VERSION = '2026-12-23.1';
     // ปลดล็อกธีมทั้งหมดเฉพาะตอนรันบน localhost (เครื่องผู้พัฒนา) — บนเว็บจริงยังล็อกตามเลเวลปกติ ไม่ต้องแก้โค้ดก่อน push
     const IS_LOCALHOST = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 
@@ -3732,6 +3732,7 @@
                 return (
                   <div
                     key={t.id}
+                    data-task-id={t.id}
                     onClick={() => onPick(t.id)}
                     className={'flex items-center gap-3 rounded-xl border px-3 py-2.5 cursor-pointer transition-all animate-scaleUp ' +
                       (selectedTaskId === t.id ? 'border-slate-400 bg-slate-50 shadow-sm' : 'border-slate-200 bg-white hover:bg-slate-50')}
@@ -4721,6 +4722,12 @@
         setSelectedTaskId(task.id);
         setSelectedDate(date);
         playSynthesizedSound(PETS_CONFIG[me.pet].sound);
+        // ฟอร์มสร้างงานอยู่คอลัมน์ซ้าย งานใหม่โผล่คอลัมน์กลางซึ่งอาจอยู่นอกจอ — แจ้งผลและเลื่อนไปหางานที่เพิ่งเพิ่มให้เห็นชัด ๆ
+        toast('เพิ่มงาน "' + text + '" แล้ว ✓');
+        setTimeout(() => {
+          const el = document.querySelector('[data-task-id="' + task.id + '"]');
+          if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 400);
       };
 
       const editTask = (id, { text, category, date, time, description }) => {
